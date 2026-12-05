@@ -166,7 +166,7 @@ export function loadConfig(): Config {
 
   // Paper mode still signs public-endpoint-adjacent calls through the same
   // client, but it never needs real credentials — allow placeholders there so
-  // a fresh clone can run `npm run paper` with no account at all.
+  // a fresh clone can run `bun run paper` with no account at all.
   const apiKey = mode === 'live' ? required('COINDCX_API_KEY') : str('COINDCX_API_KEY', 'paper');
   const apiSecret = mode === 'live' ? required('COINDCX_API_SECRET') : str('COINDCX_API_SECRET', 'paper');
 

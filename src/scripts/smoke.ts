@@ -6,7 +6,7 @@
  * being readable in the shape the code expects, and the exit genuinely
  * closing rather than returning success and leaving the position open.
  *
- *   npm run smoke
+ *   bun run smoke
  *
  * Refuses to run against live mode.
  */
