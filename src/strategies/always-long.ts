@@ -5,7 +5,7 @@
  * (sizing, pre-trade checks, submission, fill, position read-back,
  * reconciliation on restart) without waiting for a real signal to fire.
  *
- *   STRATEGY=always-long DRY_RUN=false npm run paper
+ *   STRATEGY=always-long DRY_RUN=false bun run paper
  */
 
 import type { Candle, Strategy, Target } from '../strategy.js';

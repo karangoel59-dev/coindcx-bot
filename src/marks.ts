@@ -59,7 +59,7 @@ export class PriceFeed {
     if (!this.current) {
       throw new Error(
         `Could not read an order book for ${this.cfg.pair}. Check the pair exists ` +
-          '(npm run preflight lists valid instruments) before starting the engine.',
+          '(bun run preflight lists valid instruments) before starting the engine.',
       );
     }
   }

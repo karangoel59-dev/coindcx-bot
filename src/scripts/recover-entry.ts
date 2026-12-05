@@ -13,7 +13,7 @@ async function main(): Promise<void> {
       args.filter(arg => arg === '--client-order-id').length !== 1 ||
       args.filter(arg => arg === '--confirm').length > 1 || args.some((arg, i) =>
     arg !== '--confirm' && arg !== '--client-order-id' && i !== index + 1)) {
-    throw new Error('Usage: MODE=live npm run recover-entry -- --client-order-id b<32 hex digits> [--confirm]');
+    throw new Error('Usage: MODE=live bun run recover-entry -- --client-order-id b<32 hex digits> [--confirm]');
   }
   const cfg = loadConfig();
   if (cfg.mode !== 'live') throw new Error('Recovery requires MODE=live');

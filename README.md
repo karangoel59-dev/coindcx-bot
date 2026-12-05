@@ -13,17 +13,19 @@ The shipped strategy is an EMA crossover. It is a placeholder. Replace it.
 
 ## Quick start
 
+Requires [Bun](https://bun.sh) 1.2 or newer.
+
 ```bash
-npm install
+bun install
 cp .env.example .env
 
-npm run preflight   # read-only: is the pair valid, is sizing sane, would the order be accepted
-npm test            # mocked venue and engine regression suite
-npm run smoke       # paper round trip: open -> verify protection -> flatten -> confirm flat
-npm run paper       # run the engine against live prices, simulated fills
+bun run preflight   # read-only: is the pair valid, is sizing sane, would the order be accepted
+bun run test        # mocked venue and engine regression suite
+bun run smoke       # paper round trip: open -> verify protection -> flatten -> confirm flat
+bun run paper       # run the engine against live prices, simulated fills
 ```
 
-`preflight` and `paper` work with no credentials at all. Only `npm run live` needs real keys.
+`preflight` and `paper` work with no credentials at all. Only `bun run live` needs real keys.
 
 ### Monitoring UI
 
@@ -48,8 +50,10 @@ compatibility and adds `equityBasis`; the sizing formula is unchanged.
 
 ### Effective mode under systemd
 
-Node's `--env-file-if-exists=.env` preserves variables already in the process environment.
-`npm run live` explicitly sets `MODE=live`; `npm run paper` sets `MODE=paper`. A systemd
+The scripts run `bun --env-file=.env`, which loads only `.env` (not `.env.local` or
+`.env.$NODE_ENV`), tolerates a missing file, and preserves variables already in the process
+environment. `bun run test` loads no env file, so a live `.env` cannot leak into the suite.
+`bun run live` explicitly sets `MODE=live`; `bun run paper` sets `MODE=paper`. A systemd
 `Environment=MODE=live` also overrides `MODE=paper` in `.env`. Read the dashboard's effective
 mode or the `client ready` startup log before operating the bot. A service description is
 only a label: use `Description=CoinDCX futures trading bot` to avoid a stale paper/live label.
@@ -62,9 +66,9 @@ overrides before a restart. Never infer that orders are simulated from `.env` al
    permission only — never withdrawals** — and whitelist this host's IP.
 2. Set `MAX_ORDER_QUANTITY` and/or `MAX_ORDER_NOTIONAL`. Live mode refuses to start without at
    least one. These are your blast radius.
-3. `npm run preflight` with the real keys. It places nothing.
-4. `MODE=live DRY_RUN=true npm run live` for a session. Every order is logged, none is sent.
-5. Only then `npm run live` with `DRY_RUN=false`.
+3. `bun run preflight` with the real keys. It places nothing.
+4. `MODE=live DRY_RUN=true bun run live` for a session. Every order is logged, none is sent.
+5. Only then `bun run live` with `DRY_RUN=false`.
 
 ---
 
@@ -349,9 +353,9 @@ bot directory with the service stopped and the same live configuration. It acqui
 PID lock and defaults to inspection:
 
 ```bash
-MODE=live npm run recover-entry -- --client-order-id b6dae5374dbe342ff969aaeab00a7c9c9
+MODE=live bun run recover-entry -- --client-order-id b6dae5374dbe342ff969aaeab00a7c9c9
 # After inspection, repeat with --confirm to clear the matching journal:
-MODE=live npm run recover-entry -- --client-order-id b6dae5374dbe342ff969aaeab00a7c9c9 --confirm
+MODE=live bun run recover-entry -- --client-order-id b6dae5374dbe342ff969aaeab00a7c9c9 --confirm
 ```
 
 Replace the example ID with the ID in your journal. Recovery requires a matching terminal filled

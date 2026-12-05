@@ -4,28 +4,24 @@
   "private": true,
   "type": "module",
   "description": "CoinDCX futures automation: target-position engine on @nemesis-oss/coindcx-sdk",
-  "engines": {
-    "node": ">=20"
-  },
   "scripts": {
-    "preflight": "tsx --env-file-if-exists=.env src/scripts/preflight.ts",
-    "recover-entry": "tsx --env-file-if-exists=.env src/scripts/recover-entry.ts",
-    "smoke": "MODE=paper DRY_RUN=false tsx --env-file-if-exists=.env src/scripts/smoke.ts",
-    "paper": "MODE=paper tsx --env-file-if-exists=.env src/index.ts",
-    "live": "MODE=live tsx --env-file-if-exists=.env src/index.ts",
+    "preflight": "bun --env-file=.env src/scripts/preflight.ts",
+    "recover-entry": "bun --env-file=.env src/scripts/recover-entry.ts",
+    "smoke": "MODE=paper DRY_RUN=false bun --env-file=.env src/scripts/smoke.ts",
+    "paper": "MODE=paper bun --env-file=.env src/index.ts",
+    "live": "MODE=live bun --env-file=.env src/index.ts",
     "typecheck": "tsc --noEmit",
-    "build": "tsc",
-    "test": "node --import tsx --test tests/*.test.ts"
+    "build": "bun build src/index.ts --target=bun --outdir=dist",
+    "test": "bun test --env-file=/dev/null"
   },
   "dependencies": {
     "@nemesis-oss/coindcx-sdk": "1.2.0"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
-    "tsx": "^4.19.2",
+    "@types/bun": "^1.2.0",
     "typescript": "^5.7.2"
   },
-  "allowScripts": {
-    "esbuild@0.28.2": true
+  "engines": {
+    "bun": ">=1.2"
   }
 }
