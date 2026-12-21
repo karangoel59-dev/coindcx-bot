@@ -14,6 +14,7 @@
  * the venue with no hint as to why.
  */
 
+import type { Config } from './config.js';
 import { log } from './logger.js';
 
 const INSTRUMENT_URL = 'https://api.coindcx.com/exchange/v1/derivatives/futures/data/instrument';
@@ -201,4 +202,34 @@ export function checkOrder(
   }
 
   return { ok: true, reason: undefined };
+}
+
+/**
+ * Live startup/preflight gate for venue minNotional. Uses the already-sized,
+ * quantized order quantity and current reference price; never alters risk,
+ * stop, leverage, caps or size. Paper and dry-run are deliberately excluded.
+ */
+export function liveEntryMinNotionalError(
+  cfg: Pick<Config, 'mode' | 'dryRun' | 'pair' | 'riskPercent' | 'stopLossPct' | 'leverage'
+    | 'maxOrderQuantity' | 'maxOrderNotional' | 'maxSlippagePct'>,
+  instrument: Instrument,
+  quantity: number,
+  price: number,
+): string | null {
+  if (cfg.mode !== 'live' || cfg.dryRun || instrument.minNotional <= 0) return null;
+  if (!Number.isFinite(quantity) || !Number.isFinite(price) || price <= 0) {
+    return `Live entry sizing failed: invalid sizing result (quantity=${quantity}, price=${price}).`;
+  }
+  const notional = quantity * price;
+  if (notional >= instrument.minNotional) return null;
+  const qtyCap = cfg.maxOrderQuantity === undefined ? 'unset' : String(cfg.maxOrderQuantity);
+  const notionalCap = cfg.maxOrderNotional === undefined ? 'unset' : String(cfg.maxOrderNotional);
+  return (
+    `Live entry sizing is below venue minNotional for ${cfg.pair}: projected entry notional ` +
+    `${notional.toFixed(2)} (quantity ${quantity} x price ${price}) < minNotional ${instrument.minNotional}. ` +
+    `Computed from RISK_PERCENT=${cfg.riskPercent}, STOP_LOSS_PCT=${cfg.stopLossPct}, ` +
+    `LEVERAGE=${cfg.leverage}, MAX_ORDER_QUANTITY=${qtyCap}, MAX_ORDER_NOTIONAL=${notionalCap}, ` +
+    `MAX_SLIPPAGE_PCT=${cfg.maxSlippagePct}. Refusing to start live: adjust those config keys or ` +
+    'fund the account further; the venue would reject the first entry.'
+  );
 }

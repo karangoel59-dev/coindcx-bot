@@ -2,44 +2,103 @@
  * Single-instance guard. Two copies of a bot on the same account will cancel
  * each other's orders and double-size entries, and the failure looks like a
  * strategy bug rather than an ops mistake. Cheap insurance.
+ *
+ * The lock is always anchored to the repo root (absolute path), so starting
+ * from another cwd still contends for the same lock. A stale PID is replaced
+ * only after confirming the process no longer exists.
  */
 
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { lockFilePath } from './paths.js';
 
-const LOCK_PATH = '.bot.lock';
+export interface LockOptions {
+  lockPath?: string;
+  pid?: number;
+  /** Injectable liveness check for tests; defaults to signal 0. */
+  alive?: (pid: number) => boolean;
+}
 
-function processAlive(pid: number): boolean {
+export function processAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     // Signal 0 performs permission/existence checks without delivering a signal.
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    // EPERM means the process exists but belongs to another user.
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
 
-export function acquireLock(): void {
-  if (existsSync(LOCK_PATH)) {
-    const raw = readFileSync(LOCK_PATH, 'utf8').trim();
-    const pid = Number(raw);
-    if (Number.isFinite(pid) && pid > 0 && processAlive(pid)) {
+function lockFixMessage(reason: string, path: string): string {
+  return (
+    `Lock file ${path} is ${reason}. Refusing to start so a second instance cannot trade. ` +
+    `Confirm no bot instance is running, then remove the stale lock with: rm -f "${path}" and restart.`
+  );
+}
+
+function parseLockPid(raw: string, path: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      lockFixMessage('empty or malformed (expected a single numeric PID)', path),
+    );
+  }
+  const pid = Number(trimmed);
+  if (!Number.isSafeInteger(pid) || pid <= 0) {
+    throw new Error(
+      lockFixMessage('an invalid PID (expected a positive integer)', path),
+    );
+  }
+  return pid;
+}
+
+export function acquireLock(options: LockOptions = {}): string {
+  const lockPath = options.lockPath ?? lockFilePath();
+  const pid = options.pid ?? process.pid;
+  const alive = options.alive ?? processAlive;
+  mkdirSync(dirname(lockPath), { recursive: true });
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const fd = openSync(lockPath, 'wx', 0o644);
+      try {
+        writeSync(fd, String(pid));
+      } finally {
+        closeSync(fd);
+      }
+      return lockPath;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+
+    if (!existsSync(lockPath)) continue;
+    const holder = parseLockPid(readFileSync(lockPath, 'utf8'), lockPath);
+    if (alive(holder)) {
       throw new Error(
-        `Another instance is already running (pid ${pid}, lock ${LOCK_PATH}). ` +
-          'Stop it first, or remove the lock file if you are sure it is stale.',
+        `Another instance is already running (pid ${holder}, lock ${lockPath}). ` +
+          'Stop it first, or remove the lock file only if you are sure it is stale.',
       );
     }
-    // Stale lock from a crashed run.
-    unlinkSync(LOCK_PATH);
+    // Stale lock from a crashed run. Remove it and retry creating exclusively.
+    try {
+      unlinkSync(lockPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
   }
-  writeFileSync(LOCK_PATH, String(process.pid), 'utf8');
+  throw new Error(`Could not acquire lock ${lockPath} after clearing a stale lock`);
 }
 
-export function releaseLock(): void {
+export function releaseLock(options: LockOptions = {}): void {
+  const lockPath = options.lockPath ?? lockFilePath();
+  const pid = options.pid ?? process.pid;
   try {
-    if (!existsSync(LOCK_PATH)) return;
-    const pid = Number(readFileSync(LOCK_PATH, 'utf8').trim());
+    if (!existsSync(lockPath)) return;
+    const holder = Number(readFileSync(lockPath, 'utf8').trim());
     // Only remove our own lock — never clear a live sibling's.
-    if (pid === process.pid) unlinkSync(LOCK_PATH);
+    if (holder === pid) unlinkSync(lockPath);
   } catch {
     // Best effort on shutdown.
   }

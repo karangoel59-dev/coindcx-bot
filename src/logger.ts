@@ -5,17 +5,18 @@
 
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { logsDirectory } from './paths.js';
 
 type Level = 'debug' | 'info' | 'warn' | 'error';
 
-const LOG_DIR = 'logs';
-export function currentLogPath(): string {
-  return join(LOG_DIR, `bot-${new Date().toISOString().slice(0, 10)}.jsonl`);
+export function currentLogPath(logDir: string = logsDirectory()): string {
+  return join(logDir, `bot-${new Date().toISOString().slice(0, 10)}.jsonl`);
 }
 
 function ensureLogFile(): string {
-  mkdirSync(LOG_DIR, { recursive: true });
-  return currentLogPath();
+  const logDir = logsDirectory();
+  mkdirSync(logDir, { recursive: true });
+  return currentLogPath(logDir);
 }
 
 /** Keys whose values are redacted before anything is printed or written. */

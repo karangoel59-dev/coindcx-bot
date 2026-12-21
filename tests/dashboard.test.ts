@@ -50,3 +50,36 @@ test('dashboard reports stale data and refresh failures while throttling read-on
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
+
+test('dashboard reports a port collision clearly and keeps running without the UI', async () => {
+  const reservation = createServer().listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const port = (reservation.address() as { port: number }).port;
+  const warnings: { msg: string; fields: Record<string, unknown> }[] = [];
+  const info = log.info, warn = log.warn;
+  log.info = () => {};
+  log.warn = (msg, fields) => { warnings.push({ msg, fields: fields ?? {} }); };
+  const server = startDashboard({
+    cfg: { ...loadConfig(), dashboardPort: port },
+    entryBlock: () => null,
+    refresh: async () => {},
+  })!;
+  try {
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, 500);
+      server.once('error', () => {
+        clearTimeout(timer);
+        setTimeout(resolve, 0);
+      });
+    });
+    const collision = warnings.find(w => w.msg === 'dashboard port in use; continuing without the UI');
+    assert.ok(collision);
+    assert.equal(collision!.fields['port'], port);
+    assert.equal(collision!.fields['errorCode'], 'EADDRINUSE');
+  } finally {
+    log.info = info;
+    log.warn = warn;
+    try { server.close(); } catch {}
+    await new Promise<void>(resolve => reservation.close(() => resolve()));
+  }
+});

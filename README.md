@@ -270,6 +270,15 @@ Return a target, not an order — the engine owns sizing, stops and order placem
   exceed this estimate during a price jump; this setting is not an exchange-enforced price limit.
 - **Pre-trade validation** checks finite values, quantity increments, minimum notional, leverage,
   exit-only status and protective trigger direction. Stop and TP prices use the venue price step.
+- **Live startup preflight refuses below-minimum sizing.** Before starting or running preflight,
+  live non-dry-run mode computes the configured first-entry quantity from equity, `RISK_PERCENT`,
+  `STOP_LOSS_PCT`, caps and venue `minNotional`. If projected notional is below the venue minimum,
+  it fails fast with a clear error naming those config keys and the comparison instead of
+  changing risk, stop, leverage or sizing. Paper and dry-run are unaffected.
+- **Effective-config startup audit.** One structured startup log line records process identity
+  (`pid`, `cwd`, package `version`, log path, lock path, dashboard port) and the whitelisted
+  non-secret settings (mode/dry-run, pair, strategy + params, interval, leverage/margin, risk,
+  stop/TP, caps, slippage/overrun). Keys, secrets and account values are never included.
 - **Writes are submitted once.** Every entry carries a client order ID for tracing; futures
   deduplication is not assumed. An uncertain acknowledgement blocks further entries for the
   lifetime of the process and across live restarts. Before submission, the broker atomically
@@ -299,16 +308,36 @@ Return a target, not an order — the engine owns sizing, stops and order placem
   window, so it need not match an indefinitely running chart exactly.
 - **Positions are read from the venue, never from memory.** Local state drifts.
 - **Startup reconciliation** adopts any existing position rather than opening a second one.
-- **Single-instance PID lock.** Two copies on one account cancel each other's orders.
+- **Repo-rooted runtime paths.** `.bot.lock`, `.bot-state/` and `logs/` resolve to absolute
+  paths under the repo root, not the launch cwd, so another cwd cannot create a second state
+  or log directory. Set an absolute `COINDCX_BOT_ROOT` only for an intentional alternative root.
+- **Single-instance PID lock.** Two copies on one account cancel each other's orders. The lock
+  uses that absolute repo-rooted path, refuses with a clear holder-PID message, and replaces a
+  stale PID only after checking the process is gone. An empty or malformed lock is never
+  overwritten: startup refuses with a message naming the lock file and the exact removal
+  command (`rm -f "<lock path>"`) to run only after confirming no instance is running, so a
+  systemd restart loop cannot silently clear it. A dashboard port collision is logged as a
+  warning with the port and `EADDRINUSE` while the bot continues without the UI.
 - **Exit is confirmed, not assumed.** Exit requests use position IDs; the broker polls for up to
   60 seconds, 500 ms apart, and raises an error if the position remains open. Concurrent exits
-  share one confirmation. An accepted or uncertain exit, including the venue's "already in
-  progress" response, remains pending until flat; subsequent calls confirm it without another
+  share one confirmation, and target, stop-backstop and protection paths re-check pending exit
+  state after every awaited read/protection call so only one exit order per position can be
+  submitted. An accepted or uncertain exit, including the venue's "already in progress"
+  response, remains pending until flat; subsequent calls confirm it without another
   submission. Entries and TP/SL changes wait while that exit is pending. If an uncertain exit
   never completes, inspect the venue rather than blindly retrying it. This pending exit state
   is in memory; startup reconciliation applies after a restart. Malformed exposure
   responses also raise errors instead of being interpreted as flat. Positions and working
   orders are paginated, and entries are blocked while working orders exist for the pair.
+- **Repeated failures back off and cannot flood logs.** Action failures classify auth
+  (401/403/expired key), rate-limit, network and other errors, allow one immediate retry, then
+  use capped exponential backoff per action key (and skip attempts while open) with reset on
+  success. Repeated error lines collapse into one line plus periodic suppression summaries
+  carrying `errorKind`, total occurrences and suppressed count; stop monitor, price/candle
+  polling and dashboard refresh use the same dedupe. The stop-backstop safety exit is exempt
+  from the backoff gate: it is retried on every monitor tick even while other actions are
+  backed off (its failures still count and its log lines stay deduped), and recovers
+  automatically when keys or network return.
 - **Secrets are scrubbed** from logs by key name.
 - **The process cannot exit silently.** Timers are deliberately *not* `unref()`'d — they hold the
   event loop, so losing the websocket can no longer empty it and end the process with code 0 and
