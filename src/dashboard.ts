@@ -11,6 +11,7 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Config } from './config.js';
+import { classifyError, RepeatedErrorReporter } from './error-policy.js';
 import { currentLogPath, log } from './logger.js';
 import { recentLogLines } from './log-tail.js';
 import { page } from './dashboard-page.js';
@@ -39,6 +40,7 @@ export function startDashboard(opts: DashboardOptions): Server | null {
   let cachedLogs: unknown[] = [];
   let readingLogs: Promise<void> | null = null;
   let refreshError: string | null = null;
+  const errorReporter = new RepeatedErrorReporter();
 
   const maybeReadLogs = async (): Promise<void> => {
     if (readingLogs) return readingLogs;
@@ -52,11 +54,15 @@ export function startDashboard(opts: DashboardOptions): Server | null {
     if (refreshing) return refreshing;
     if (Date.now() - lastRefresh < REFRESH_THROTTLE_MS) return;
     refreshing = refresh()
-      .then(() => { refreshError = null; })
+      .then(() => { refreshError = null; errorReporter.success('dashboard-refresh:'); })
       .catch((err: unknown) => {
         refreshError = 'Position or wallet refresh failed; displayed values may be outdated.';
         // A dashboard poll must never be able to break the bot.
-        log.warn('dashboard refresh failed', { error: String(err) });
+        const kind = classifyError(err);
+        errorReporter.report(`dashboard-refresh:${kind}`, 'warn', 'dashboard refresh failed', {
+          error: String(err),
+          errorKind: kind,
+        });
       })
       .finally(() => {
         lastRefresh = Date.now();
@@ -116,6 +122,7 @@ export function startDashboard(opts: DashboardOptions): Server | null {
     if (err.code === 'EADDRINUSE') {
       log.warn('dashboard port in use; continuing without the UI', {
         port: cfg.dashboardPort,
+        errorCode: err.code,
         hint: 'Another instance may be running, or set DASHBOARD_PORT to a free port.',
       });
       return;

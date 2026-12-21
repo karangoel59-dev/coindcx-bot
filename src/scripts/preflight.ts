@@ -10,7 +10,7 @@
 import { Broker } from '../broker.js';
 import { buildClient } from '../client.js';
 import { loadConfig } from '../config.js';
-import { checkOrder } from '../instrument.js';
+import { checkOrder, liveEntryMinNotionalError } from '../instrument.js';
 import { log } from '../logger.js';
 import { PriceFeed } from '../marks.js';
 
@@ -119,6 +119,8 @@ async function main(): Promise<void> {
     rejectionReason: verdict.reason ?? null,
   });
 
+  const minNotionalError = liveEntryMinNotionalError(cfg, instrument, quantity, mark);
+  if (minNotionalError) throw new Error(minNotionalError);
   if (!verdict.ok) {
     throw new Error(`The first entry would be rejected: ${verdict.reason}`);
   }

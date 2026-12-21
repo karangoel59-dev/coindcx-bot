@@ -9,6 +9,7 @@
 import type { CoinDCXClient } from '@nemesis-oss/coindcx-sdk';
 import type { Broker } from './broker.js';
 import type { Config } from './config.js';
+import { classifyError, FailureBackoff, RepeatedErrorReporter } from './error-policy.js';
 import { log } from './logger.js';
 import type { PriceFeed } from './marks.js';
 import * as state from './state.js';
@@ -50,6 +51,12 @@ function toCandle(raw: unknown, intervalMs: number): Candle | null {
   };
 }
 
+export interface EngineRuntimeOptions {
+  now?: () => number;
+  backoff?: FailureBackoff;
+  errorReporter?: RepeatedErrorReporter;
+}
+
 export class Engine {
   /** openTime of the most recent candle we have seen (closed or forming). */
   private latestOpenTime = 0;
@@ -67,6 +74,8 @@ export class Engine {
   private timers: NodeJS.Timeout[] = [];
   private stopping = false;
   private lastEntryBlockNotice: string | null = null;
+  private readonly backoff: FailureBackoff;
+  private readonly errorReporter: RepeatedErrorReporter;
 
   constructor(
     private readonly client: CoinDCXClient,
@@ -74,7 +83,12 @@ export class Engine {
     private readonly broker: Broker,
     private readonly prices: PriceFeed,
     private readonly strategy: Strategy,
-  ) {}
+    runtime: EngineRuntimeOptions = {},
+  ) {
+    const now = runtime.now ?? (() => Date.now());
+    this.backoff = runtime.backoff ?? new FailureBackoff({ now });
+    this.errorReporter = runtime.errorReporter ?? new RepeatedErrorReporter({ now });
+  }
 
   /** Seeds the strategy from REST history. Oldest first, in-progress dropped. */
   async warmup(): Promise<void> {
@@ -141,7 +155,7 @@ export class Engine {
     this.addTimer(
       setInterval(() => {
         void this.pollCandles().catch((err: unknown) => {
-          log.warn('candle poll failed', { error: String(err) });
+          this.reportRepeatedFailure('candle-poll', 'warn', 'candle poll failed', err);
         });
       }, CANDLE_POLL_MS),
     );
@@ -149,7 +163,7 @@ export class Engine {
     this.addTimer(
       setInterval(() => {
         void this.monitorStop().catch((err: unknown) => {
-          log.error('stop monitor failed', { error: String(err) });
+          this.reportRepeatedFailure('stop-monitor', 'error', 'stop monitor failed', err);
         });
       }, STOP_MONITOR_MS),
     );
@@ -183,7 +197,7 @@ export class Engine {
     // runtime emits bare names. WS is a wake-up; only REST-finalized bars trade.
     this.client.ws.on('candle', () => {
       if (this.stopping || Date.now() < this.lastDispatched + this.cfg.candleIntervalMs * 2 + 2000) return;
-      void this.pollCandles().catch(err => log.error('candle refresh failed', { error: String(err) }));
+      void this.pollCandles().catch(err => this.reportRepeatedFailure('candle-refresh', 'error', 'candle refresh failed', err));
     });
     this.client.publicStreams.subscribeCandles(this.cfg.pair, this.cfg.candleInterval);
   }
@@ -265,6 +279,8 @@ export class Engine {
       this.latestOpenTime = sorted.at(-1)?.openTime ?? this.latestOpenTime;
       this.dataBlocked = false;
       state.update({ candleDataBlocked: false });
+      this.errorReporter.success('candle-poll:');
+      this.errorReporter.success('candle-refresh:');
       // Trading runs outside the polling promise: another closed candle can
       // update the pending target while an exchange request is still in flight.
     } catch (err) {
@@ -339,13 +355,21 @@ export class Engine {
     }
 
     if (target === 'flat') {
-      await this.broker.flatten('signal:flat');
+      if (this.broker.isExitPending()) {
+        await this.broker.flatten('pending-exit');
+      } else {
+        await this.broker.flatten('signal:flat');
+      }
       return;
     }
 
     if (pos) {
       // Opposite position open: close it now, enter on the next evaluation.
-      await this.broker.flatten(`signal:reverse-to-${target}`);
+      if (this.broker.isExitPending()) {
+        await this.broker.flatten('pending-exit');
+      } else {
+        await this.broker.flatten(`signal:reverse-to-${target}`);
+      }
       return;
     }
 
@@ -376,6 +400,11 @@ export class Engine {
     }
 
     if (this.stopping || this.dataBlocked || (this.pendingTarget !== null && this.pendingTarget !== target)) return;
+    // An exit requested while sizing was awaited must be confirmed, not raced.
+    if (this.broker.isExitPending()) {
+      await this.broker.flatten('pending-exit');
+      return;
+    }
     await this.broker.open({
       side: target === 'long' ? 'buy' : 'sell',
       quantity,
@@ -400,15 +429,26 @@ export class Engine {
       }
       const pos = await this.broker.getPosition();
       if (!pos) return;
+      if (this.broker.isExitPending()) {
+        await this.broker.flatten('pending-exit');
+        return;
+      }
       const mark = this.prices.getMark();
       if (mark === null || this.prices.isStale()) return;
 
       if (pos.stopLoss === null || pos.stopLoss <= 0) {
-        try { await this.broker.ensureProtection(pos); }
-        catch (err) {
-          log.error('open position has no verified stop; exiting', { error: String(err) });
+        try {
+          await this.broker.ensureProtection(pos);
+        } catch (err) {
+          if (this.broker.isExitPending()) {
+            await this.broker.flatten('pending-exit');
+            return;
+          }
+          this.reportRepeatedFailure('missing-protection', 'error', 'open position has no verified stop; exiting', err);
           await this.broker.flatten('missing-protection');
+          return;
         }
+        if (this.broker.isExitPending()) await this.broker.flatten('pending-exit');
         return;
       }
       const stop = pos.stopLoss ?? (
@@ -421,15 +461,20 @@ export class Engine {
 
       if (!breached) return;
 
-      log.error('mark overshot the stop while the position is still open', {
-        side: pos.side,
-        entryPrice: pos.entryPrice,
-        stop,
-        mark,
-        slack,
-        note: 'Venue stop likely never armed. Flattening at market.',
-      });
-      await this.broker.flatten('stop-backstop');
+      this.errorReporter.report('stop-backstop:breach', 'error',
+        'mark overshot the stop while the position is still open', {
+          side: pos.side,
+          entryPrice: pos.entryPrice,
+          stop,
+          mark,
+          slack,
+          note: 'Venue stop likely never armed. Flattening at market.',
+        });
+      if (this.broker.isExitPending()) {
+        await this.broker.flatten('pending-exit');
+      } else {
+        await this.broker.flatten('stop-backstop');
+      }
     });
   }
 
@@ -460,7 +505,7 @@ export class Engine {
     };
 
     if (quoteStale || candlesOverdue || this.dataBlocked) {
-      log.warn('watchdog: data feed degraded', {
+      this.errorReporter.report('watchdog:degraded', 'warn', 'watchdog: data feed degraded', {
         ...fields,
         note: quoteStale
           ? 'No fresh quote — entries are blocked until one arrives.'
@@ -469,21 +514,61 @@ export class Engine {
       return;
     }
     if (!wsConnected) {
-      log.warn('watchdog: websocket down, running on REST polling', fields);
+      this.errorReporter.report('watchdog:ws-down', 'warn', 'watchdog: websocket down, running on REST polling', fields);
       return;
     }
+    this.errorReporter.success('watchdog:');
     log.debug('watchdog: ok', fields);
+  }
+
+  private reportRepeatedFailure(
+    stream: string,
+    level: 'warn' | 'error',
+    msg: string,
+    err: unknown,
+    extra: Record<string, unknown> = {},
+  ): void {
+    const kind = classifyError(err);
+    this.errorReporter.report(`${stream}:${kind}`, level, msg, {
+      ...extra,
+      error: String(err),
+      errorKind: kind,
+    });
   }
 
   /** Queue work so a target arriving during an order is never discarded. */
   private async withLock(who: string, fn: () => Promise<void>): Promise<void> {
     const action = this.actionTail.then(async () => {
       if (this.stopping) return;
+      if (!this.backoff.allow(who)) return;
       this.busy = true;
-      try { await fn(); }
-      finally { this.busy = false; }
+      try {
+        await fn();
+        const priorFailures = this.backoff.recordSuccess(who);
+        const clearedLines = this.errorReporter.success(`action:${who}:`) +
+          this.errorReporter.success(`${who}:`);
+        if (priorFailures || clearedLines) {
+          log.info('action recovered', {
+            who,
+            consecutiveFailures: priorFailures?.failures ?? 0,
+            clearedErrorLines: clearedLines,
+          });
+        }
+      } catch (err) {
+        const failure = this.backoff.recordFailure(who, err);
+        this.errorReporter.report(`action:${who}:${failure.kind}`, 'error', 'action failed', {
+          who,
+          error: String(err),
+          errorKind: failure.kind,
+          consecutiveFailures: failure.failures,
+          retryInMs: failure.delayMs,
+        });
+      } finally {
+        this.busy = false;
+      }
     });
     this.actionTail = action.catch(err => {
+      // Defense in depth: reporting must not break the action queue.
       log.error('action failed', { who, error: String(err) });
     });
     await this.actionTail;

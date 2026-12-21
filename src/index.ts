@@ -9,6 +9,7 @@ import { startDashboard } from './dashboard.js';
 import { Engine } from './engine.js';
 import { acquireLock, releaseLock } from './lock.js';
 import { log, setErrorHook } from './logger.js';
+import { effectiveConfigRecord } from './startup.js';
 import { PriceFeed } from './marks.js';
 import { reconcile } from './reconcile.js';
 import * as state from './state.js';
@@ -68,7 +69,7 @@ function buildStrategy(cfg: Config): Strategy {
 
 async function main(): Promise<void> {
   const cfg = loadConfig();
-  acquireLock();
+  const lockPath = acquireLock();
 
   setErrorHook((msg) => {
     state.bump('errors');
@@ -83,6 +84,8 @@ async function main(): Promise<void> {
     intervalMs: cfg.candleIntervalMs,
     leverage: cfg.leverage,
   });
+
+  log.info('startup: effective config', effectiveConfigRecord(cfg, { lockPath }));
 
   if (cfg.mode === 'live' && !cfg.dryRun) {
     log.warn('LIVE MODE — orders will reach the exchange', {
@@ -117,6 +120,10 @@ async function main(): Promise<void> {
   await broker.loadInstrument();
   await prices.seed();
   log.info('price feed seeded', { pair: cfg.pair, quote: prices.getBidAsk() });
+
+  // Live only: fail fast before reconciliation/engine start if configured
+  // risk/stop/caps would produce a first entry below venue minNotional.
+  await broker.validateLiveEntrySizing();
 
   await reconcile(broker, cfg);
   await broker.syncLeverage();

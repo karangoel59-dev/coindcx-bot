@@ -15,6 +15,7 @@
 
 import type { CoinDCXClient } from '@nemesis-oss/coindcx-sdk';
 import type { Config } from './config.js';
+import { classifyError, RepeatedErrorReporter } from './error-policy.js';
 import { log } from './logger.js';
 import * as state from './state.js';
 
@@ -47,6 +48,7 @@ export class PriceFeed {
   private depthHandler: ((data: import('@nemesis-oss/coindcx-sdk').WsDepthData) => void) | null = null;
   private bids: Record<string, number | string> = {};
   private asks: Record<string, number | string> = {};
+  private readonly errorReporter = new RepeatedErrorReporter();
 
   constructor(
     private readonly client: CoinDCXClient,
@@ -89,7 +91,11 @@ export class PriceFeed {
     this.timer = setInterval(() => {
       if (Date.now() - this.lastUpdate < REFRESH_INTERVAL_MS) return;
       void this.refreshFromRest().catch((err: unknown) => {
-        log.warn('price refresh failed', { error: String(err) });
+        const kind = classifyError(err);
+        this.errorReporter.report(`price-refresh:${kind}`, 'warn', 'price refresh failed', {
+          error: String(err),
+          errorKind: kind,
+        });
       });
     }, REFRESH_INTERVAL_MS);
     // Not unref'd — see the note on Engine.addTimer. This timer is part of
@@ -124,6 +130,7 @@ export class PriceFeed {
     const ask = topOfBook(book.asks ?? {}, 'ask');
     if (bid === null || ask === null || ask <= bid) return;
     this.set(bid, ask);
+    this.errorReporter.success('price-refresh:');
   }
 
   private set(bid: number, ask: number): void {

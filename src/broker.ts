@@ -15,6 +15,7 @@ import {
   assertClientOrderId,
   checkOrder,
   fetchInstrument,
+  liveEntryMinNotionalError,
   quantizeQuantity,
   quantizePrice,
   type Instrument,
@@ -253,6 +254,21 @@ export class Broker {
       throw new Error('Instrument metadata not loaded; call loadInstrument() first');
     }
     return this.instrument;
+  }
+
+  /**
+   * Startup/preflight fail-fast for live entries. Uses the same configured
+   * risk/stop/caps and venue instrument minNotional as real sizing, without
+   * changing any sizing parameter. Paper and dry-run are skipped.
+   */
+  async validateLiveEntrySizing(): Promise<void> {
+    if (this.cfg.mode !== 'live' || this.cfg.dryRun) return;
+    const instrument = this.requireInstrument();
+    const mark = this.prices.requireFreshMark();
+    const stopLoss = mark * (1 - this.cfg.stopLossPct);
+    const quantity = await this.sizeEntry(mark, stopLoss);
+    const error = liveEntryMinNotionalError(this.cfg, instrument, quantity, mark);
+    if (error) throw new Error(error);
   }
 
   /**
@@ -526,6 +542,9 @@ export class Broker {
 
   /** Verify inline protection, otherwise attach the documented market TP/SL. */
   async ensureProtection(pos: OpenPosition, stop?: number, tp?: number): Promise<void> {
+    if (this.pendingExit) {
+      throw new Error('Exit confirmation is pending; protection not modified');
+    }
     const instrument = this.requireInstrument();
     const stopPrice = stop ?? (pos.stopLoss && pos.stopLoss > 0 ? pos.stopLoss :
       quantizePrice(instrument, pos.entryPrice * (pos.side === 'long' ? 1 - this.cfg.stopLossPct : 1 + this.cfg.stopLossPct)));
@@ -572,7 +591,11 @@ export class Broker {
     if (this.pendingExit && this.pendingExit.id !== pos.id) {
       throw new Error('Position changed while exit confirmation is pending; operator review required');
     }
-    if (!this.pendingExit) {
+    if (this.pendingExit) {
+      // Re-check after the position read: target/backstop callers share the
+      // broker, and an exit request already in flight must never be duplicated.
+      log.debug('exit already pending for position; awaiting flat', { id: pos.id, reason: this.pendingExit.reason });
+    } else {
       this.pendingExit = { id: pos.id, reason };
       try {
         await this.request('POST', 'positions/exit', { id: pos.id });

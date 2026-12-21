@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { stateDirectory } from './paths.js';
 import type { Config } from './config.js';
 
 export interface EntryBlockStore {
@@ -58,11 +59,11 @@ export class FileEntryBlockStore implements EntryBlockStore {
   }
 }
 
-export function entryBlockStore(cfg: Config): EntryBlockStore {
+export function entryBlockStore(cfg: Config, stateDir: string = stateDirectory()): EntryBlockStore {
   if (cfg.mode !== 'live') return new MemoryEntryBlockStore();
   // Scope journals to account and instrument without saving credentials.
   const identity = createHash('sha256').update(JSON.stringify([
     cfg.apiKey, cfg.pair, cfg.quoteCurrency,
   ])).digest('hex');
-  return new FileEntryBlockStore(join('.bot-state', `entry-${identity}.json`));
+  return new FileEntryBlockStore(join(stateDir, `entry-${identity}.json`));
 }
