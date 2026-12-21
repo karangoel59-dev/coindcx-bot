@@ -57,6 +57,9 @@ export interface EngineRuntimeOptions {
   errorReporter?: RepeatedErrorReporter;
 }
 
+/** Safety actions that are never delayed by the action failure backoff gate. */
+const BACKOFF_EXEMPT_ACTIONS = new Set(['stop-backstop']);
+
 export class Engine {
   /** openTime of the most recent candle we have seen (closed or forming). */
   private latestOpenTime = 0;
@@ -540,7 +543,9 @@ export class Engine {
   private async withLock(who: string, fn: () => Promise<void>): Promise<void> {
     const action = this.actionTail.then(async () => {
       if (this.stopping) return;
-      if (!this.backoff.allow(who)) return;
+      // The stop backstop is the last-resort exit when the venue stop did not arm.
+      // It keeps its monitor retry cadence and only uses backoff for log dedupe.
+      if (!BACKOFF_EXEMPT_ACTIONS.has(who) && !this.backoff.allow(who)) return;
       this.busy = true;
       try {
         await fn();
@@ -561,7 +566,7 @@ export class Engine {
           error: String(err),
           errorKind: failure.kind,
           consecutiveFailures: failure.failures,
-          retryInMs: failure.delayMs,
+          retryInMs: BACKOFF_EXEMPT_ACTIONS.has(who) ? 0 : failure.delayMs,
         });
       } finally {
         this.busy = false;

@@ -397,25 +397,25 @@ test('engine action failures throttle auth floods, recover after key restoration
       attempts++;
       if (fail) throw new CoinDCXAPIError('API key expired', 401, {}, 'POST', 'positions/exit');
     };
-    await e.withLock('stop-backstop', action); // t=0 fail #1, logs once
+    await e.withLock('target', action); // t=0 fail #1, logs once
     assert.equal(attempts, 1);
     assert.equal(errors.length, 1);
     assert.equal(errors[0]!.fields['errorKind'], 'auth');
     now = 100;
-    await e.withLock('stop-backstop', action); // immediate retry allowed, fail #2 opens 1s backoff
+    await e.withLock('target', action); // immediate retry allowed, fail #2 opens 1s backoff
     assert.equal(attempts, 2);
     assert.equal(errors.length, 1);
     now = 500;
-    await e.withLock('stop-backstop', action); // inside backoff, skipped
+    await e.withLock('target', action); // inside backoff, skipped
     assert.equal(attempts, 2);
     now = 1_100;
-    await e.withLock('stop-backstop', action); // fail #3, 2s backoff
+    await e.withLock('target', action); // fail #3, 2s backoff
     assert.equal(attempts, 3);
     now = 3_100;
-    await e.withLock('stop-backstop', action); // fail #4, 4s backoff
+    await e.withLock('target', action); // fail #4, 4s backoff
     assert.equal(attempts, 4);
     now = 7_100;
-    await e.withLock('stop-backstop', action); // fail #5, summary emitted (>=5s since first)
+    await e.withLock('target', action); // fail #5, summary emitted (>=5s since first)
     assert.equal(attempts, 5);
     assert.equal(errors.length, 2);
     assert.equal(errors[1]!.fields['repeatedErrorSummary'], true);
@@ -425,14 +425,14 @@ test('engine action failures throttle auth floods, recover after key restoration
     // Key restored: next allowed attempt succeeds, clears backoff and logs recovery.
     fail = false;
     now = 11_100;
-    await e.withLock('stop-backstop', action);
+    await e.withLock('target', action);
     assert.equal(attempts, 6);
-    assert.ok(infos.some(entry => entry.msg === 'action recovered' && entry.fields['who'] === 'stop-backstop'));
-    assert.equal(backoff.allow('stop-backstop'), true);
+    assert.ok(infos.some(entry => entry.msg === 'action recovered' && entry.fields['who'] === 'target'));
+    assert.equal(backoff.allow('target'), true);
     // A new failure after recovery logs immediately again (dedupe state cleared).
     fail = true;
     now = 11_200;
-    await e.withLock('stop-backstop', action);
+    await e.withLock('target', action);
     assert.equal(attempts, 7);
     assert.equal(errors.length, 3);
     assert.equal(errors[2]!.fields['repeatedErrorSummary'], undefined);
@@ -469,20 +469,81 @@ test('engine action failures throttle auth floods, recover after key restoration
     await safetyEngine.monitorStop(); // attempt #1, fails auth
     assert.equal(flattenCalls.length, 1);
     assert.equal(safetyBackoff.allow('stop-backstop'), true); // one immediate retry allowed
-    await safetyEngine.monitorStop(); // attempt #2 fails, opens backoff
+    await safetyEngine.monitorStop(); // attempt #2 fails, opens backoff state
     assert.equal(flattenCalls.length, 2);
     assert.equal(safetyBackoff.allow('stop-backstop'), false);
-    await safetyEngine.monitorStop(); // skipped during backoff
-    assert.equal(flattenCalls.length, 2);
-    authDown = false;
-    safetyNow = 1_100; // backoff elapsed, auth recovered
-    await safetyEngine.monitorStop();
+    await safetyEngine.monitorStop(); // safety net is exempt: retried immediately
     assert.equal(flattenCalls.length, 3);
+    assert.equal(flattenCalls.at(-1), 'stop-backstop');
+    authDown = false;
+    safetyNow = 1_100; // auth recovered
+    await safetyEngine.monitorStop();
+    assert.equal(flattenCalls.length, 4);
     assert.equal(flattenCalls.at(-1), 'stop-backstop');
     assert.equal(safetyBackoff.allow('stop-backstop'), true);
     assert.ok(protectionAttempts === 0);
   } finally {
     log.error = realLog.error;
     log.info = realLog.info;
+  }
+});
+
+
+test('stop-backstop retries are exempt from failure backoff while error logs stay deduped', async () => {
+  let now = 0;
+  const errors: { msg: string; fields: Record<string, unknown> }[] = [];
+  log.error = (msg, fields) => { errors.push({ msg, fields: fields ?? {} }); };
+  try {
+    let flattenCalls = 0;
+    const position = {
+      id: 'synthetic-position-2', pair: 'B-SYNTH_USDT', side: 'long' as const, size: 0.01,
+      entryPrice: 250, markPrice: 50, leverage: 3, unrealizedPnl: null,
+      stopLoss: 200, takeProfit: null,
+    };
+    const broker = {
+      isExitPending: () => false,
+      getPosition: async () => position,
+      ensureProtection: async () => {},
+      flatten: async (reason: string) => {
+        flattenCalls++;
+        assert.equal(reason, 'stop-backstop');
+        throw new CoinDCXAPIError('API key expired', 401, {}, 'POST', 'positions/exit');
+      },
+    } as unknown as Broker;
+    const backoff = new FailureBackoff({
+      now: () => now, baseDelayMs: 1_000, maxDelayMs: 60_000,
+      authBaseDelayMs: 1_000, authMaxDelayMs: 60_000,
+    });
+    const engine = new Engine({} as any, baseConfig(), broker, syntheticPrices(50, 49.99, 50.01), {} as any, {
+      now: () => now,
+      backoff,
+      errorReporter: new RepeatedErrorReporter({ now: () => now, summaryIntervalMs: 5_000 }),
+    }) as any;
+    for (const t of [0, 10, 20, 30, 40]) {
+      now = t;
+      await engine.monitorStop();
+    }
+    // Every monitor tick attempts the safety exit even though the backoff state is open.
+    assert.equal(flattenCalls, 5);
+    assert.equal(backoff.snapshot('stop-backstop')?.failures, 5);
+    assert.equal(backoff.allow('stop-backstop'), false);
+    // Only the first breach line and the first action failure line are emitted for 5 ticks.
+    assert.equal(errors.length, 2);
+    const actionError = errors.find(entry => entry.fields['who'] === 'stop-backstop');
+    assert.equal(actionError?.fields['errorKind'], 'auth');
+    assert.equal(actionError?.fields['retryInMs'], 0); // not delayed by backoff
+    // Periodic summary still names auth and counts suppressed attempts.
+    now = 5_000;
+    await engine.monitorStop();
+    assert.equal(flattenCalls, 6);
+    const summaries = errors.filter(entry => entry.fields['repeatedErrorSummary'] === true);
+    assert.equal(summaries.length, 2);
+    const actionSummary = summaries.find(entry => entry.fields['who'] === 'stop-backstop');
+    assert.equal(actionSummary?.fields['errorKind'], 'auth');
+    assert.equal(actionSummary?.fields['totalOccurrences'], 6);
+    assert.equal(actionSummary?.fields['suppressedSinceLastLog'], 5);
+    assert.equal(errors.length, 4);
+  } finally {
+    log.error = realLog.error;
   }
 });

@@ -313,7 +313,10 @@ Return a target, not an order — the engine owns sizing, stops and order placem
   or log directory. Set an absolute `COINDCX_BOT_ROOT` only for an intentional alternative root.
 - **Single-instance PID lock.** Two copies on one account cancel each other's orders. The lock
   uses that absolute repo-rooted path, refuses with a clear holder-PID message, and replaces a
-  stale PID only after checking the process is gone. A dashboard port collision is logged as a
+  stale PID only after checking the process is gone. An empty or malformed lock is never
+  overwritten: startup refuses with a message naming the lock file and the exact removal
+  command (`rm -f "<lock path>"`) to run only after confirming no instance is running, so a
+  systemd restart loop cannot silently clear it. A dashboard port collision is logged as a
   warning with the port and `EADDRINUSE` while the bot continues without the UI.
 - **Exit is confirmed, not assumed.** Exit requests use position IDs; the broker polls for up to
   60 seconds, 500 ms apart, and raises an error if the position remains open. Concurrent exits
@@ -331,8 +334,10 @@ Return a target, not an order — the engine owns sizing, stops and order placem
   use capped exponential backoff per action key (and skip attempts while open) with reset on
   success. Repeated error lines collapse into one line plus periodic suppression summaries
   carrying `errorKind`, total occurrences and suppressed count; stop monitor, price/candle
-  polling and dashboard refresh use the same dedupe. Stop-loss/exit backstop retries resume
-  after the bounded backoff and recover automatically when keys or network return.
+  polling and dashboard refresh use the same dedupe. The stop-backstop safety exit is exempt
+  from the backoff gate: it is retried on every monitor tick even while other actions are
+  backed off (its failures still count and its log lines stay deduped), and recovers
+  automatically when keys or network return.
 - **Secrets are scrubbed** from logs by key name.
 - **The process cannot exit silently.** Timers are deliberately *not* `unref()`'d — they hold the
   event loop, so losing the websocket can no longer empty it and end the process with code 0 and

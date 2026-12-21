@@ -31,17 +31,24 @@ export function processAlive(pid: number): boolean {
   }
 }
 
+function lockFixMessage(reason: string, path: string): string {
+  return (
+    `Lock file ${path} is ${reason}. Refusing to start so a second instance cannot trade. ` +
+    `Confirm no bot instance is running, then remove the stale lock with: rm -f "${path}" and restart.`
+  );
+}
+
 function parseLockPid(raw: string, path: string): number {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) {
     throw new Error(
-      `Lock file ${path} is malformed. Remove it only after confirming no bot instance is running.`,
+      lockFixMessage('empty or malformed (expected a single numeric PID)', path),
     );
   }
   const pid = Number(trimmed);
   if (!Number.isSafeInteger(pid) || pid <= 0) {
     throw new Error(
-      `Lock file ${path} has an invalid PID. Remove it only after confirming no bot instance is running.`,
+      lockFixMessage('an invalid PID (expected a positive integer)', path),
     );
   }
   return pid;

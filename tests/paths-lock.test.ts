@@ -121,13 +121,33 @@ test('second instance refuses while live lock exists; stale PID is replaced safe
     acquireLock({ lockPath: path, pid: 4244, alive: pid => pid === 4244 });
     assert.equal(readFileSync(path, 'utf8'), '4244');
 
-    // Malformed lock fails closed with a clear message rather than silently overwriting.
+    // Malformed lock fails closed with the path and exact fix rather than silently overwriting.
     writeFileSync(path, 'not-a-pid');
     assert.throws(
       () => acquireLock({ lockPath: path, pid: 4245, alive: () => false }),
-      /Lock file .* is malformed/,
+      (err: Error) => err.message.includes(`Lock file ${path} is empty or malformed`) &&
+        err.message.includes('Refusing to start') &&
+        err.message.includes(`rm -f "${path}"`),
     );
     assert.equal(readFileSync(path, 'utf8'), 'not-a-pid');
+
+    // Empty lock also fails closed with the same actionable message.
+    writeFileSync(path, '');
+    assert.throws(
+      () => acquireLock({ lockPath: path, pid: 4245, alive: () => false }),
+      (err: Error) => err.message.includes(`Lock file ${path} is empty or malformed`) &&
+        err.message.includes(`rm -f "${path}"`),
+    );
+    assert.equal(readFileSync(path, 'utf8'), '');
+
+    // Numeric but invalid PID names the file and exact fix too.
+    writeFileSync(path, '0');
+    assert.throws(
+      () => acquireLock({ lockPath: path, pid: 4245, alive: () => false }),
+      (err: Error) => err.message.includes(`Lock file ${path} is an invalid PID`) &&
+        err.message.includes(`rm -f "${path}"`),
+    );
+    assert.equal(readFileSync(path, 'utf8'), '0');
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
